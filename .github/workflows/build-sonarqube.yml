@@ -25,7 +25,7 @@ jobs:
         ${{env.gcov}} --version
         
     - name: Install Build Wrapper
-      uses: SonarSource/sonarqube-scan-action/install-build-wrapper@v7
+      uses: SonarSource/sonarqube-scan-action/install-build-wrapper@v8
     - name: Setup & Cmake
       working-directory: deploy
       env:
@@ -49,7 +49,7 @@ jobs:
         gcovr -r .. -f ../source --gcov-executable ${{env.gcov}} --exclude-unreachable-branches --exclude-throw-branches --sonarqube -o report/coverage.xml 
         
     - name: SonarQube Scan
-      uses: SonarSource/sonarqube-scan-action@v7
+      uses: SonarSource/sonarqube-scan-action@v8
       env:
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
