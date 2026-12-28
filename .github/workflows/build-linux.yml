@@ -1,4 +1,4 @@
-    name: Sidelobe Build Matrix Linux
+name: Sidelobe Build Matrix Linux
 on:
   workflow_call:
 jobs:
