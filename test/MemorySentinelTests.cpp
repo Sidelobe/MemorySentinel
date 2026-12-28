@@ -33,6 +33,10 @@
     #define SLB_HAS_ALIGNED_ALLOC 1
 #endif
 
+#if defined(__cpp_sized_deallocation) && __cpp_sized_deallocation >= 201309L
+    #define SLB_HAS_SIZED_DEALLOCATION 1
+#endif
+
 // When exceptions are disabled (e.g. in coverage build), we redefine catch2's REQUIRE_THROWS, so we can compile.
 // Any REQUIRE_THROWS statements in tests will dissappear / do nothing
 #ifdef SLB_EXCEPTIONS_DISABLED
@@ -205,14 +209,18 @@ TEST_CASE("MemorySentinel can allow deallocations without allowing allocations")
     MemorySentinel::setAllowDeallocations(true);
     const bool deleteDetected =
         testPermittedDeallocation(sentinel, allocWithNewFloat, [](auto* p) { operator delete(p); });
+#ifdef SLB_HAS_SIZED_DEALLOCATION
     const bool sizedDeleteDetected =
         testPermittedDeallocation(sentinel, allocWithNewFloat,
                                   [](auto* p) { operator delete(p, sizeof(*p)); });
+#endif
     const bool deleteArrayDetected =
         testPermittedDeallocation(sentinel, allocWithNewArray, [](auto* p) { operator delete[](p); });
+#ifdef SLB_HAS_SIZED_DEALLOCATION
     const bool sizedDeleteArrayDetected =
         testPermittedDeallocation(sentinel, allocWithNewArray,
                                   [](auto* p) { operator delete[](p, 32 * sizeof(*p)); });
+#endif
 
 #if defined(__clang__) || defined(__GNUC__)
     const bool freeDetected =
@@ -242,9 +250,13 @@ TEST_CASE("MemorySentinel can allow deallocations without allowing allocations")
 
     REQUIRE(defaultDeleteDetected);
     REQUIRE_FALSE(deleteDetected);
+#ifdef SLB_HAS_SIZED_DEALLOCATION
     REQUIRE_FALSE(sizedDeleteDetected);
+#endif
     REQUIRE_FALSE(deleteArrayDetected);
+#ifdef SLB_HAS_SIZED_DEALLOCATION
     REQUIRE_FALSE(sizedDeleteArrayDetected);
+#endif
     REQUIRE_FALSE(freeDetected);
     REQUIRE(allocationDetected);
     REQUIRE(zeroSizeAllocationDetected);
@@ -274,9 +286,11 @@ TEST_CASE("MemorySentinel Tests: zero allocation quota (default)")
         testDetection(sentinel, allocWithNew,      deleteObject);
         testDetection(sentinel, allocWithNewArray, deleteArray);
         
+#ifdef SLB_HAS_SIZED_DEALLOCATION
         // sized deallocation overloads
         testDetection(sentinel, allocWithNewFloat, [](auto* p) { operator delete(p, sizeof(*p)); });
         testDetection(sentinel, allocWithNewArray, [](auto* p) { operator delete[](p, 32 * sizeof(*p)); });
+#endif
         
     // NOTE: the C allocators are only hijacked on GCC / Clang
     #if defined(__clang__) || defined(__GNUC__)
@@ -321,9 +335,11 @@ TEST_CASE("MemorySentinel Tests: zero allocation quota (default)")
         testDeleteArray(sentinel, allocWithNewArray);
         testDeleteArray(sentinel, allocWithNewArrayNoExcept);
         
+#ifdef SLB_HAS_SIZED_DEALLOCATION
         // sized deallocation overloads
         testFreeing(sentinel, allocWithNewFloat, [](auto* p) { operator delete(p, sizeof(*p)); });
         testFreeing(sentinel, allocWithNewArray, [](auto* p) { operator delete[](p, 32 * sizeof(*p)); });
+#endif
         
         sentinel.setArmed(false);
     }
@@ -458,11 +474,13 @@ TEST_CASE("MemorySentinel Tests: deallocation of nullptr is not a transgression"
         delete[] nullArray;
         const bool deleteArrayTransgressed = sentinel.getAndClearTransgressionsOccured();
 
+#ifdef SLB_HAS_SIZED_DEALLOCATION
         operator delete(nullptr, sizeof(float));
         const bool sizedDeleteTransgressed = sentinel.getAndClearTransgressionsOccured();
 
         operator delete[](nullptr, sizeof(float));
         const bool sizedDeleteArrayTransgressed = sentinel.getAndClearTransgressionsOccured();
+#endif
 
         free(nullptr);
         const bool freeTransgressed = sentinel.getAndClearTransgressionsOccured();
@@ -472,8 +490,10 @@ TEST_CASE("MemorySentinel Tests: deallocation of nullptr is not a transgression"
         // use catch macros AFTER unarming the sentinel, since they may allocate memory
         REQUIRE_FALSE(deleteTransgressed);
         REQUIRE_FALSE(deleteArrayTransgressed);
+#ifdef SLB_HAS_SIZED_DEALLOCATION
         REQUIRE_FALSE(sizedDeleteTransgressed);
         REQUIRE_FALSE(sizedDeleteArrayTransgressed);
+#endif
         REQUIRE_FALSE(freeTransgressed);
     }
 
@@ -527,9 +547,11 @@ TEST_CASE("MemorySentinel Tests: LOG behaviour")
     testDetection(sentinel, allocWithNew,      deleteObject);
     testDetection(sentinel, allocWithNewArray, deleteArray);
 
+#ifdef SLB_HAS_SIZED_DEALLOCATION
     // sized deallocation overloads
     testDetection(sentinel, allocWithNewFloat, [](auto* p) { operator delete(p, sizeof(*p)); });
     testDetection(sentinel, allocWithNewArray, [](auto* p) { operator delete[](p, 32 * sizeof(*p)); });
+#endif
 
 #if defined(__clang__) || defined(__GNUC__)
     auto freeMemory = [](auto* p) { std::free(p); };
@@ -622,20 +644,26 @@ TEST_CASE("MemorySentinel Tests: allocation quota")
     SECTION("deallocations are a transgression, even with quota left") {
         sentinel.setArmed(false);
         float* heapArray = allocWithNewArray();
+#ifdef SLB_HAS_SIZED_DEALLOCATION
         float* heapFloat = allocWithNewFloat();
+#endif
 
         MemorySentinel::setAllocationQuota(quota);
         sentinel.setArmed(true);
         delete[] heapArray;
         const bool detected = sentinel.getAndClearTransgressionsOccured();
+#ifdef SLB_HAS_SIZED_DEALLOCATION
         // the sized overloads pass the actual size, which must not be mistaken for an allocation
         operator delete(heapFloat, sizeof(float));
         const bool sizedDetected = sentinel.getAndClearTransgressionsOccured();
+#endif
         const int remaining = MemorySentinel::getRemainingAllocationQuota();
         sentinel.setArmed(false);
 
         REQUIRE(detected);
+#ifdef SLB_HAS_SIZED_DEALLOCATION
         REQUIRE(sizedDetected);
+#endif
         REQUIRE(remaining == quota); // deallocations never consume quota
     }
 

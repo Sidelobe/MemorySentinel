@@ -62,6 +62,8 @@ sentinel.clearTransgressions();
  - Supports MSVC on Windows (functionality reduced):
  	- `new`, `new[]`, `delete`,  `delete[]`
 
+When `__cpp_sized_deallocation` is available, the tests also explicitly call the sized `delete` and `delete[]` overloads. With Clang C++14, `-fsized-deallocation` enables these tests and `-fno-sized-deallocation` skips them;
+
 ### Status
 
 ![](https://img.shields.io/badge/branch-main-blue)
