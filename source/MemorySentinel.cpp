@@ -68,11 +68,16 @@ static inline bool isExceptionInFlight() noexcept
 }
 
 template<class ExceptionHandler>
-static bool handleTransgression(const char* optionalMsg, std::size_t size, ExceptionHandler exceptionHandler)
+static bool handleTransgression(const char* optionalMsg, std::size_t size, ExceptionHandler exceptionHandler,
+                                bool isDeallocation = false)
 {
     assert(isHijackActive);
+
+    if (isDeallocation && MemorySentinel::getAllowDeallocations()) {
+        return true;
+    }
     
-    // NOTE: the quota applies to allocations only -- deallocations (size == 0) are always a transgression
+    // The quota applies to allocations only; deallocations are handled explicitly above.
     int availableQuota = MemorySentinel::getRemainingAllocationQuota();
     if (size > 0 && availableQuota > 0 && size <= static_cast<std::size_t>(availableQuota)) {
         MemorySentinel::setAllocationQuota(availableQuota - static_cast<int>(size));
@@ -115,14 +120,15 @@ static decltype(auto) hijack(const char* msg, std::size_t size = 0) noexcept(fal
     return handleTransgression(msg, size, handleTransgressionException);
 }
 /**
- * no-except variant -- also used for all deallocations, which pass size 0: they must never consume
- * the allocation quota, since freeing memory is a transgression regardless of how much quota is left.
+ * no-except variant -- also used for deallocations, which are identified explicitly and do not consume
+ * the allocation quota.
  */
-static decltype(auto) hijack(const char* msg, std::size_t size, std::nothrow_t const&) noexcept(true)
+static decltype(auto) hijack(const char* msg, std::size_t size, std::nothrow_t const&,
+                             bool isDeallocation = false) noexcept(true)
 {
     TransgressionHandlerGuard guard;
     // dummy transgression handler simply returns false in case an exception occurs
-    return handleTransgression(msg, size, [](){ return false; });
+    return handleTransgression(msg, size, [](){ return false; }, isDeallocation);
 }
 
 /** Deallocating a nullptr (free / delete / delete[]) is a no-op and must never count as a transgression */
@@ -227,7 +233,7 @@ void free(void* ptr)
 
     if (shouldHijack()) {
         std::nothrow_t nt; // force non-throwing overload with tag
-        hijack("deallocation with free", 0, nt);
+        hijack("deallocation with free", 0, nt, true);
     }
     builtinFree(ptr);
 }
@@ -345,7 +351,7 @@ void operator delete(void* ptr) noexcept(true)
 
     if (shouldHijack()) {
         std::nothrow_t nt; // force non-throwing overload with tag
-        hijack("deallocation with delete", 0, nt);
+        hijack("deallocation with delete", 0, nt, true);
         builtinFree(ptr); // free the memory with the 'un-hijacked' free.
     } else {
         std::free(ptr);
@@ -358,7 +364,7 @@ void operator delete(void* ptr, std::size_t /*size*/) noexcept(true)
 
     if (shouldHijack()) {
         std::nothrow_t nt; // force non-throwing overload with tag
-        hijack("deallocation with delete(sz)", 0, nt);
+        hijack("deallocation with delete(sz)", 0, nt, true);
         builtinFree(ptr); // free the memory with the 'un-hijacked' free.
     } else {
         std::free(ptr);
@@ -372,7 +378,7 @@ void operator delete[](void* ptr) noexcept(true)
 
     if (shouldHijack()) {
         std::nothrow_t nt; // force non-throwing overload with tag
-        hijack("deallocation with delete[]", 0, nt);
+        hijack("deallocation with delete[]", 0, nt, true);
         builtinFree(ptr); // free the memory with the 'un-hijacked' free.
     } else {
         std::free(ptr);
@@ -385,7 +391,7 @@ void operator delete[](void* ptr, std::size_t /*size*/) noexcept(true)
 
     if (shouldHijack()) {
         std::nothrow_t nt; // force non-throwing overload with tag
-        hijack("deallocation with delete[](sz)", 0, nt);
+        hijack("deallocation with delete[](sz)", 0, nt, true);
         builtinFree(ptr); // free the memory with the 'un-hijacked' free.
     } else {
         std::free(ptr);
@@ -398,6 +404,7 @@ void operator delete[](void* ptr, std::size_t /*size*/) noexcept(true)
 // initialization (static non-const must be initialized out out line
 std::atomic<MemorySentinel::TransgressionBehaviour> MemorySentinel::m_transgressionBehaviour(TransgressionBehaviour::LOG);
 std::atomic<int> MemorySentinel::m_allocationQuota(0);
+std::atomic<bool> MemorySentinel::m_allowDeallocations(false);
 
 MemorySentinel& MemorySentinel::getInstance() noexcept
 {

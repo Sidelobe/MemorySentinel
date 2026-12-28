@@ -25,6 +25,9 @@ The `MemorySentinel` hijacks the all the system's variants of `new` & `delete` a
 #### Allocation Quota
 The sentinel's strict zero-allocation-tolerance can be softened by calling `setAllocationQuota(int numBytes)`. If this scenario the sentinel will log allocation until the quota is reached and then behave as usual.
 
+#### Deallocation Monitoring
+Deallocations are treated as transgressions by default. Call `setAllowDeallocations(true)` to permit deallocations while armed without permitting allocations.
+
 ### Usage
 
 ```cpp
