@@ -3,7 +3,7 @@ on:
   workflow_call:
 jobs:
   build:
-    name: Linux, ${{matrix.cxx}}, C++${{matrix.std}}, ${{matrix.build_type}}
+    name: Linux, ${{matrix.cxx}}, C++${{matrix.std}}, ${{matrix.build_type}}, ${{matrix.cxxflags}}
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
@@ -20,6 +20,9 @@ jobs:
           - cxx: g++-12
             cc: gcc-12
             other_pkgs: g++-12 gcc-12
+          - cxx: clang++-18
+            cc: clang-18
+            other_pkgs: clang-18
     
     steps:
     - uses: actions/checkout@v6
