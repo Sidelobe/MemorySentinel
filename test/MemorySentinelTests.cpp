@@ -138,6 +138,19 @@ static void testFreeing(MemorySentinel& sentinel, T& allocFunc, U freeFunc)
     REQUIRE(sentinel.getAndClearTransgressionsOccured());
 }
 
+template<typename AllocFunc, typename DeallocFunc>
+static bool testPermittedDeallocation(MemorySentinel& sentinel, AllocFunc allocFunc, DeallocFunc deallocFunc)
+{
+    sentinel.setArmed(false);
+    auto memory = allocFunc();
+    sentinel.clearTransgressions();
+    sentinel.setArmed(true);
+    deallocFunc(memory);
+    const bool deallocationDetected = sentinel.getAndClearTransgressionsOccured();
+    sentinel.setArmed(false);
+    return deallocationDetected;
+}
+
 template<typename T>
 static void testDelete(MemorySentinel& sentinel, T& allocFunc)
 {
@@ -173,6 +186,69 @@ static void testDeleteArray(MemorySentinel& sentinel, T&& allocFunc)
 #if defined(__clang__)
 #pragma clang optimize on
 #endif
+
+TEST_CASE("MemorySentinel can allow deallocations without allowing allocations")
+{
+    auto& sentinel = MemorySentinel::getInstance();
+    const auto previousBehaviour = MemorySentinel::getTransgressionBehaviour();
+    const int previousQuota = MemorySentinel::getRemainingAllocationQuota();
+    const bool previousDeallocationPermission = MemorySentinel::getAllowDeallocations();
+
+    MemorySentinel::setTransgressionBehaviour(MemorySentinel::TransgressionBehaviour::SILENT);
+    MemorySentinel::setAllocationQuota(0);
+    MemorySentinel::setAllowDeallocations(false);
+    sentinel.clearTransgressions();
+
+    const bool defaultDeleteDetected =
+        testPermittedDeallocation(sentinel, allocWithNewFloat, [](auto* p) { operator delete(p); });
+
+    MemorySentinel::setAllowDeallocations(true);
+    const bool deleteDetected =
+        testPermittedDeallocation(sentinel, allocWithNewFloat, [](auto* p) { operator delete(p); });
+    const bool sizedDeleteDetected =
+        testPermittedDeallocation(sentinel, allocWithNewFloat,
+                                  [](auto* p) { operator delete(p, sizeof(*p)); });
+    const bool deleteArrayDetected =
+        testPermittedDeallocation(sentinel, allocWithNewArray, [](auto* p) { operator delete[](p); });
+    const bool sizedDeleteArrayDetected =
+        testPermittedDeallocation(sentinel, allocWithNewArray,
+                                  [](auto* p) { operator delete[](p, 32 * sizeof(*p)); });
+
+#if defined(__clang__) || defined(__GNUC__)
+    const bool freeDetected =
+        testPermittedDeallocation(sentinel, allocWithMalloc, [](auto* p) { std::free(p); });
+#else
+    const bool freeDetected = false;
+#endif
+
+    sentinel.clearTransgressions();
+    sentinel.setArmed(true);
+    auto* allocation = allocWithNew();
+    const bool allocationDetected = sentinel.getAndClearTransgressionsOccured();
+    sentinel.setArmed(false);
+    delete allocation;
+
+    sentinel.clearTransgressions();
+    sentinel.setArmed(true);
+    void* zeroSizeAllocation = operator new(0);
+    const bool zeroSizeAllocationDetected = sentinel.getAndClearTransgressionsOccured();
+    sentinel.setArmed(false);
+    operator delete(zeroSizeAllocation);
+
+    MemorySentinel::setAllowDeallocations(previousDeallocationPermission);
+    MemorySentinel::setAllocationQuota(previousQuota);
+    MemorySentinel::setTransgressionBehaviour(previousBehaviour);
+    sentinel.clearTransgressions();
+
+    REQUIRE(defaultDeleteDetected);
+    REQUIRE_FALSE(deleteDetected);
+    REQUIRE_FALSE(sizedDeleteDetected);
+    REQUIRE_FALSE(deleteArrayDetected);
+    REQUIRE_FALSE(sizedDeleteArrayDetected);
+    REQUIRE_FALSE(freeDetected);
+    REQUIRE(allocationDetected);
+    REQUIRE(zeroSizeAllocationDetected);
+}
 
 TEST_CASE("MemorySentinel Tests: zero allocation quota (default)")
 {

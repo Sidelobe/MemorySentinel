@@ -45,7 +45,11 @@ public:
     static void setTransgressionBehaviour(TransgressionBehaviour b) noexcept { m_transgressionBehaviour.store(b); }
     static TransgressionBehaviour getTransgressionBehaviour() noexcept { return m_transgressionBehaviour.load(); }
 
-    /** Number of bytes that may be allocated before a transgression is registered (deallocations are never permitted) */
+    /** Allow deallocations while armed; allocations remain monitored. Defaults to false. */
+    static void setAllowDeallocations(bool allow) noexcept { m_allowDeallocations.store(allow); }
+    static bool getAllowDeallocations() noexcept { return m_allowDeallocations.load(); }
+
+    /** Number of bytes that may be allocated before a transgression is registered; deallocations do not consume quota. */
     static void setAllocationQuota(int numBytes) noexcept { m_allocationQuota.store(numBytes); }
     static int getRemainingAllocationQuota() noexcept { return m_allocationQuota.load(); }
 
@@ -61,6 +65,7 @@ private:
     
     static std::atomic<TransgressionBehaviour> m_transgressionBehaviour;
     static std::atomic<int> m_allocationQuota; // allocation Quota in bytes
+    static std::atomic<bool> m_allowDeallocations;
     
     std::atomic<bool> m_allocationForbidden { false };
     std::atomic<bool> m_transgressionOccured { false };
