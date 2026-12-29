@@ -41,8 +41,8 @@ public:
      */
     static MemorySentinel& getInstance() noexcept;
     
-    void setArmed(bool value) noexcept;
-    bool isArmed() const noexcept;
+    static void setArmed(bool value) noexcept;
+    static bool isArmed() noexcept;
 
     static void setTransgressionBehaviour(TransgressionBehaviour b) noexcept { m_transgressionBehaviour.store(b); }
     static TransgressionBehaviour getTransgressionBehaviour() noexcept { return m_transgressionBehaviour.load(); }

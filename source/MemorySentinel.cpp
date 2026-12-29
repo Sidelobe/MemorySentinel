@@ -422,7 +422,7 @@ void MemorySentinel::setArmed(bool value) noexcept
     g_isHijackActive.store(value);
 }
 
-bool MemorySentinel::isArmed() const noexcept
+bool MemorySentinel::isArmed() noexcept
 {
     return g_isHijackActive.load();
 }
