@@ -84,13 +84,13 @@ public:
         }
         auto& sentinel = MemorySentinel::getInstance();
         sentinel.clearTransgressions();
-        sentinel.setArmed(true);
+        MemorySentinel::setArmed(true);
     }
 
     ~ScopedMemorySentinel()
     {
         auto& sentinel = MemorySentinel::getInstance();
-        sentinel.setArmed(false);
+        MemorySentinel::setArmed(false);
         if (sentinel.getAndClearTransgressionsOccured() &&
             MemorySentinel::getTransgressionBehaviour() != MemorySentinel::TransgressionBehaviour::THROW_EXCEPTION) {
             
