@@ -6,6 +6,7 @@ jobs:
   build:
     name: Linux, GCC, Release, Coverage & SonarQube
     runs-on: ubuntu-24.04
+    timeout-minutes: 60
     env:
       BUILD_WRAPPER_OUT_DIR: 'bw-output' # Directory where build-wrapper output will be placed
       cxx: g++-14
