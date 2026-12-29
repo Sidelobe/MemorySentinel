@@ -3,7 +3,7 @@
 //  ║║║├┤ ││││ │├┬┘└┬┘  ╚═╗├┤ │││ │ ││││├┤ │
 //  ╩ ╩└─┘┴ ┴└─┘┴└─ ┴   ╚═╝└─┘┘└┘ ┴ ┴┘└┘└─┘┴─┘
 //
-//  © 2025 Lorenz Bucher - all rights reserved
+//  © 2020-2027 Lorenz Bucher - all rights reserved
 //  https://github.com/Sidelobe/MemorySentinel
 
 #include "MemorySentinel.hpp"
@@ -35,26 +35,29 @@ static void handleTransgressionException() noexcept(false)
 }
 
 // Using pattern described here: https://stackoverflow.com/a/17850402/649700
-static bool isHijackActive = false;
+static std::atomic<bool> g_isHijackActive { false };
+static std::atomic<int> g_allocationQuota { 0 };  // allocation Quota in bytes
 
 /**
  * While a transgression is being handled, hijacking has to be suspended: the handler itself may
  * allocate (printf, the exception object, ...), -> infinite recursion.
- * NOTE: deliberately _not_ thread_local, as this could allocate.
+ * The per-thread guard is constant-initialized and trivially destructible to avoid allocation on first
+ * access in supported statically linked builds (CMake's default). Dynamically loaded shared-library TLS
+ * is not supported.
  */
-static bool isHandlingTransgression = false;
+static thread_local bool tl_isHandlingTransgression = false;
 
 /** Hijacking is active, and we are not already inside the transgression handler */
 static inline bool shouldHijack() noexcept
 {
-    return isHijackActive && !isHandlingTransgression;
+    return g_isHijackActive.load() && !tl_isHandlingTransgression;
 }
 
 /** Suspends hijacking for as long as it exists -- RAII, so it also recovers when the handler throws */
 struct TransgressionHandlerGuard
 {
-    TransgressionHandlerGuard()  noexcept { isHandlingTransgression = true;  }
-    ~TransgressionHandlerGuard() noexcept { isHandlingTransgression = false; }
+    TransgressionHandlerGuard()  noexcept { tl_isHandlingTransgression = true;  }
+    ~TransgressionHandlerGuard() noexcept { tl_isHandlingTransgression = false; }
 };
 
 /** Throwing while another exception is propagating would call std::terminate() */
@@ -71,19 +74,22 @@ template<class ExceptionHandler>
 static bool handleTransgression(const char* optionalMsg, std::size_t size, ExceptionHandler exceptionHandler,
                                 bool isDeallocation = false)
 {
-    assert(isHijackActive);
-
+    // An event admitted while armed may reach this handler after another thread disarms.
     if (isDeallocation && MemorySentinel::getAllowDeallocations()) {
         return true;
     }
     
     // The quota applies to allocations only; deallocations are handled explicitly above.
     int availableQuota = MemorySentinel::getRemainingAllocationQuota();
-    if (size > 0 && availableQuota > 0 && size <= static_cast<std::size_t>(availableQuota)) {
-        MemorySentinel::setAllocationQuota(availableQuota - static_cast<int>(size));
-        printf("[MemorySentinel]: permitted allocation in %s - %zu Bytes quota remaining\n",
-               optionalMsg, static_cast<std::size_t>(MemorySentinel::getRemainingAllocationQuota()));
-        return true; // this allocation was allowed
+    // if updating the quota fails, we retry until successful or the quota is exhausted
+    while (size > 0 && availableQuota > 0 && size <= static_cast<std::size_t>(availableQuota)) {
+        const int remainingQuota = availableQuota - static_cast<int>(size);
+        // use compare_exchange_weak instead of .store()
+        if (g_allocationQuota.compare_exchange_weak(availableQuota, remainingQuota)) {
+            printf("[MemorySentinel]: permitted allocation in %s - %zu Bytes quota remaining\n",
+                   optionalMsg, static_cast<std::size_t>(remainingQuota));
+            return true;
+        }
     }
 
     MemorySentinel::getInstance().registerTransgression();
@@ -403,7 +409,6 @@ void operator delete[](void* ptr, std::size_t /*size*/) noexcept(true)
 
 // initialization (static non-const must be initialized out out line
 std::atomic<MemorySentinel::TransgressionBehaviour> MemorySentinel::m_transgressionBehaviour(TransgressionBehaviour::LOG);
-std::atomic<int> MemorySentinel::m_allocationQuota(0);
 std::atomic<bool> MemorySentinel::m_allowDeallocations(false);
 
 MemorySentinel& MemorySentinel::getInstance() noexcept
@@ -414,8 +419,22 @@ MemorySentinel& MemorySentinel::getInstance() noexcept
 
 void MemorySentinel::setArmed(bool value) noexcept
 {
-    m_allocationForbidden.store(value);
-    isHijackActive = value;
+    g_isHijackActive.store(value);
+}
+
+bool MemorySentinel::isArmed() noexcept
+{
+    return g_isHijackActive.load();
+}
+
+void MemorySentinel::setAllocationQuota(int numBytes) noexcept
+{
+    g_allocationQuota.store(numBytes);
+}
+
+int MemorySentinel::getRemainingAllocationQuota() noexcept
+{
+    return g_allocationQuota.load();
 }
 
 bool MemorySentinel::getAndClearTransgressionsOccured() noexcept

@@ -3,7 +3,7 @@
 //  ║║║├┤ ││││ │├┬┘└┬┘  ╚═╗├┤ │││ │ ││││├┤ │
 //  ╩ ╩└─┘┴ ┴└─┘┴└─ ┴   ╚═╝└─┘┘└┘ ┴ ┴┘└┘└─┘┴─┘
 //
-//  © 2025 Lorenz Bucher - all rights reserved
+//  © 2020-2027 Lorenz Bucher - all rights reserved
 //  https://github.com/Sidelobe/MemorySentinel
 
 #pragma once
@@ -36,11 +36,13 @@ public:
      * Returns the MemorySentinel of the calling thread.
      * NOTE: arming is process-wide (allocations on any thread are intercepted), but a transgression
      * is registered in the sentinel of the thread that allocated.
+     * Disarming does not wait for events already intercepted on other threads. Stop other threads
+     * before changing arming, allocation quota, or transgression behaviour.
      */
     static MemorySentinel& getInstance() noexcept;
     
-    void setArmed(bool value) noexcept;
-    bool isArmed() const noexcept { return m_allocationForbidden.load(); }
+    static void setArmed(bool value) noexcept;
+    static bool isArmed() noexcept;
 
     static void setTransgressionBehaviour(TransgressionBehaviour b) noexcept { m_transgressionBehaviour.store(b); }
     static TransgressionBehaviour getTransgressionBehaviour() noexcept { return m_transgressionBehaviour.load(); }
@@ -50,8 +52,8 @@ public:
     static bool getAllowDeallocations() noexcept { return m_allowDeallocations.load(); }
 
     /** Number of bytes that may be allocated before a transgression is registered; deallocations do not consume quota. */
-    static void setAllocationQuota(int numBytes) noexcept { m_allocationQuota.store(numBytes); }
-    static int getRemainingAllocationQuota() noexcept { return m_allocationQuota.load(); }
+    static void setAllocationQuota(int numBytes) noexcept;
+    static int getRemainingAllocationQuota() noexcept;
 
     void registerTransgression() noexcept { m_transgressionOccured.store(true); }
     void clearTransgressions() noexcept { m_transgressionOccured.exchange(false); }
@@ -64,10 +66,7 @@ private:
     MemorySentinel() = default; // Singleton = private ctor
     
     static std::atomic<TransgressionBehaviour> m_transgressionBehaviour;
-    static std::atomic<int> m_allocationQuota; // allocation Quota in bytes
     static std::atomic<bool> m_allowDeallocations;
-    
-    std::atomic<bool> m_allocationForbidden { false };
     std::atomic<bool> m_transgressionOccured { false };
 };
 
@@ -85,13 +84,13 @@ public:
         }
         auto& sentinel = MemorySentinel::getInstance();
         sentinel.clearTransgressions();
-        sentinel.setArmed(true);
+        MemorySentinel::setArmed(true);
     }
 
     ~ScopedMemorySentinel()
     {
         auto& sentinel = MemorySentinel::getInstance();
-        sentinel.setArmed(false);
+        MemorySentinel::setArmed(false);
         if (sentinel.getAndClearTransgressionsOccured() &&
             MemorySentinel::getTransgressionBehaviour() != MemorySentinel::TransgressionBehaviour::THROW_EXCEPTION) {
             

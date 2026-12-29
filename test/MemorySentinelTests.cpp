@@ -3,7 +3,7 @@
 //  ║║║├┤ ││││ │├┬┘└┬┘  ╚═╗├┤ │││ │ ││││├┤ │
 //  ╩ ╩└─┘┴ ┴└─┘┴└─ ┴   ╚═╝└─┘┘└┘ ┴ ┴┘└┘└─┘┴─┘
 //
-//  © 2025 Lorenz Bucher - all rights reserved
+//  © 2020-2027 Lorenz Bucher - all rights reserved
 //  https://github.com/Sidelobe/MemorySentinel
 
 #include <catch2/catch.hpp>
@@ -12,6 +12,8 @@
 
 #include <atomic>
 #include <cerrno>
+#include <cstddef>
+#include <new>
 #include <thread>
 #include <vector>
 
@@ -63,6 +65,14 @@ static decltype(auto) allocWithRealloc()    { return std::realloc(nullptr, 32*si
 static decltype(auto) allocWithNewNoExcept()      noexcept { return operator new(sizeof(std::vector<float>(32)), std::nothrow); }
 static decltype(auto) allocWithNewArrayNoExcept() noexcept { return operator new[](sizeof(float[32]), std::nothrow); }
 
+static void* allocForConcurrentTest()
+{
+    using Allocate = void* (*)(std::size_t);
+    // Explicit indirect calls cannot be 'optimized away' like a new-expression.
+    static Allocate volatile allocate = static_cast<Allocate>(&::operator new);
+    return allocate(sizeof(float));
+}
+
 #if defined(__clang__) || defined(__GNUC__)
 static decltype(auto) allocWithPosixMemalign()
 {
@@ -86,7 +96,7 @@ template<typename T>
 static void testAllocation(MemorySentinel& sentinel, T& allocFunc)
 {
     sentinel.clearTransgressions();
-    sentinel.setArmed(true);
+    MemorySentinel::setArmed(true);
     
     volatile float* a = nullptr; // dummy to avoid optimization
     
@@ -97,7 +107,7 @@ static void testAllocation(MemorySentinel& sentinel, T& allocFunc)
     } catch (const std::bad_alloc& e) {
         hasThrown = true;
     }
-    sentinel.setArmed(false);
+    MemorySentinel::setArmed(false);
     
     REQUIRE(hasThrown);
     REQUIRE(sentinel.getAndClearTransgressionsOccured());
@@ -108,16 +118,16 @@ template<typename AllocFunc, typename FreeFunc>
 static void testDetection(MemorySentinel& sentinel, AllocFunc& allocFunc, FreeFunc freeFunc)
 {
     sentinel.clearTransgressions();
-    sentinel.setArmed(true);
+    MemorySentinel::setArmed(true);
 
     volatile auto m = allocFunc();
-    const bool wasArmed = sentinel.isArmed();
+    const bool wasArmed = MemorySentinel::isArmed();
     const bool allocationDetected = sentinel.getAndClearTransgressionsOccured();
 
     freeFunc(m); // always noexcept
     const bool deallocationDetected = sentinel.getAndClearTransgressionsOccured();
 
-    sentinel.setArmed(false);
+    MemorySentinel::setArmed(false);
 
     // NOTE: Catch's macros may allocate memory, therefore we only use them after disarming
     REQUIRE(wasArmed);
@@ -131,27 +141,27 @@ static void testFreeing(MemorySentinel& sentinel, T& allocFunc, U freeFunc)
 {
     sentinel.clearTransgressions();
     // allocate with unarmed sentinel
-    sentinel.setArmed(false);
+    MemorySentinel::setArmed(false);
     volatile auto m = allocFunc();
-    sentinel.setArmed(true);
+    MemorySentinel::setArmed(true);
 
     freeFunc(m); // always noexcept
 
     // freeing took place, no exception was thrown
-    sentinel.setArmed(false);
+    MemorySentinel::setArmed(false);
     REQUIRE(sentinel.getAndClearTransgressionsOccured());
 }
 
 template<typename AllocFunc, typename DeallocFunc>
 static bool testPermittedDeallocation(MemorySentinel& sentinel, AllocFunc allocFunc, DeallocFunc deallocFunc)
 {
-    sentinel.setArmed(false);
+    MemorySentinel::setArmed(false);
     auto memory = allocFunc();
     sentinel.clearTransgressions();
-    sentinel.setArmed(true);
+    MemorySentinel::setArmed(true);
     deallocFunc(memory);
     const bool deallocationDetected = sentinel.getAndClearTransgressionsOccured();
-    sentinel.setArmed(false);
+    MemorySentinel::setArmed(false);
     return deallocationDetected;
 }
 
@@ -160,14 +170,14 @@ static void testDelete(MemorySentinel& sentinel, T& allocFunc)
 {
     sentinel.clearTransgressions();
     // allocate with unarmed sentinel
-    sentinel.setArmed(false);
+    MemorySentinel::setArmed(false);
     auto m = allocFunc();
-    sentinel.setArmed(true);
+    MemorySentinel::setArmed(true);
     
     operator delete(m);  // always noexcept
     
     // deletion took place, no exception was thrown
-    sentinel.setArmed(false);
+    MemorySentinel::setArmed(false);
     REQUIRE(sentinel.getAndClearTransgressionsOccured());
 }
 
@@ -176,14 +186,14 @@ static void testDeleteArray(MemorySentinel& sentinel, T&& allocFunc)
 {
     sentinel.clearTransgressions();
     // allocate with unarmed sentinel
-    sentinel.setArmed(false);
+    MemorySentinel::setArmed(false);
     auto m = allocFunc();
-    sentinel.setArmed(true);
+    MemorySentinel::setArmed(true);
     
     operator delete[](m);  // always noexcept
     
     // deletion took place, no exception was thrown
-    sentinel.setArmed(false);
+    MemorySentinel::setArmed(false);
     REQUIRE(sentinel.getAndClearTransgressionsOccured());
 }
 
@@ -230,17 +240,17 @@ TEST_CASE("MemorySentinel can allow deallocations without allowing allocations")
 #endif
 
     sentinel.clearTransgressions();
-    sentinel.setArmed(true);
+    MemorySentinel::setArmed(true);
     auto* allocation = allocWithNew();
     const bool allocationDetected = sentinel.getAndClearTransgressionsOccured();
-    sentinel.setArmed(false);
+    MemorySentinel::setArmed(false);
     delete allocation;
 
     sentinel.clearTransgressions();
-    sentinel.setArmed(true);
+    MemorySentinel::setArmed(true);
     void* zeroSizeAllocation = operator new(0);
     const bool zeroSizeAllocationDetected = sentinel.getAndClearTransgressionsOccured();
-    sentinel.setArmed(false);
+    MemorySentinel::setArmed(false);
     operator delete(zeroSizeAllocation);
 
     MemorySentinel::setAllowDeallocations(previousDeallocationPermission);
@@ -271,8 +281,8 @@ TEST_CASE("MemorySentinel Tests: zero allocation quota (default)")
         MemorySentinel::setTransgressionBehaviour(MemorySentinel::TransgressionBehaviour::SILENT);
         
         // while not armed, nothing is detected
-        sentinel.setArmed(false);
-        REQUIRE_FALSE(sentinel.isArmed());
+        MemorySentinel::setArmed(false);
+        REQUIRE_FALSE(MemorySentinel::isArmed());
         std::vector<float>* heapObject = allocWithNew();
         REQUIRE(heapObject != nullptr);
         REQUIRE_FALSE(sentinel.hasTransgressionOccured());
@@ -315,14 +325,14 @@ TEST_CASE("MemorySentinel Tests: zero allocation quota (default)")
         testAllocation(sentinel, allocWithNew);
         testAllocation(sentinel, allocWithNewArray);
     
-        sentinel.setArmed(true);
+        MemorySentinel::setArmed(true);
         void* p1;
         p1 = allocWithNewNoExcept();
         REQUIRE(p1 == nullptr);
         REQUIRE(sentinel.getAndClearTransgressionsOccured());
         // freeing not necessary, since allocation was intercepted by exception
         
-        sentinel.setArmed(true);
+        MemorySentinel::setArmed(true);
         void* p2;
         p2 = allocWithNewArrayNoExcept();
         REQUIRE(p2 == nullptr);
@@ -341,7 +351,7 @@ TEST_CASE("MemorySentinel Tests: zero allocation quota (default)")
         testFreeing(sentinel, allocWithNewArray, [](auto* p) { operator delete[](p, 32 * sizeof(*p)); });
 #endif
         
-        sentinel.setArmed(false);
+        MemorySentinel::setArmed(false);
     }
     #if (defined(__clang__) || defined(__GNUC__)) && !defined(__GLIBC__)
         // NOTE: with GLIBC the C allocators are declared noexcept, so a thrown exception may bypass the caller's handlers
@@ -464,7 +474,7 @@ TEST_CASE("MemorySentinel Tests: deallocation of nullptr is not a transgression"
         MemorySentinel::setTransgressionBehaviour(MemorySentinel::TransgressionBehaviour::SILENT);
 
         // NOTE: Catch's macros allocate memory, so we must not use them while the sentinel is armed
-        sentinel.setArmed(true);
+        MemorySentinel::setArmed(true);
 
         std::vector<float>* nullObject = nullptr;
         delete nullObject;
@@ -485,7 +495,7 @@ TEST_CASE("MemorySentinel Tests: deallocation of nullptr is not a transgression"
         free(nullptr);
         const bool freeTransgressed = sentinel.getAndClearTransgressionsOccured();
 
-        sentinel.setArmed(false);
+        MemorySentinel::setArmed(false);
         
         // use catch macros AFTER unarming the sentinel, since they may allocate memory
         REQUIRE_FALSE(deleteTransgressed);
@@ -504,7 +514,7 @@ TEST_CASE("MemorySentinel Tests: deallocation of nullptr is not a transgression"
         bool hasThrown = false;
         bool deleteTransgressed = true, deleteArrayTransgressed = true, freeTransgressed = true;
 
-        sentinel.setArmed(true);
+        MemorySentinel::setArmed(true);
         try {
             std::vector<float>* nullObject = nullptr;
             delete nullObject;
@@ -519,7 +529,7 @@ TEST_CASE("MemorySentinel Tests: deallocation of nullptr is not a transgression"
         } catch (const std::bad_alloc&) {
             hasThrown = true;
         }
-        sentinel.setArmed(false);
+        MemorySentinel::setArmed(false);
 
         // use catch macros AFTER unarming the sentinel, since they may allocate memory
         REQUIRE_FALSE(hasThrown); // deallocating a nullptr must never throw
@@ -529,7 +539,7 @@ TEST_CASE("MemorySentinel Tests: deallocation of nullptr is not a transgression"
     }
 #endif
 
-    sentinel.setArmed(false);
+    MemorySentinel::setArmed(false);
     sentinel.clearTransgressions();
 }
 
@@ -569,7 +579,7 @@ TEST_CASE("MemorySentinel Tests: LOG behaviour")
 #endif
 
     // NOTE: Catch's macros may allocate memory, therefore we only use them after disarming
-    sentinel.setArmed(true);
+    MemorySentinel::setArmed(true);
 
     // the nothrow variants return nullptr while armed
     void* nothrowObject = allocWithNewNoExcept();
@@ -587,7 +597,7 @@ TEST_CASE("MemorySentinel Tests: LOG behaviour")
     free(nullptr);
     const bool nullFreeDetected = sentinel.getAndClearTransgressionsOccured();
 
-    sentinel.setArmed(false);
+    MemorySentinel::setArmed(false);
 
     REQUIRE(nothrowObject == nullptr);
     REQUIRE(nothrowObjectDetected);
@@ -605,12 +615,12 @@ TEST_CASE("MemorySentinel Tests: nothrow new returns nullptr while armed")
     MemorySentinel::setTransgressionBehaviour(MemorySentinel::TransgressionBehaviour::SILENT);
     sentinel.clearTransgressions();
 
-    sentinel.setArmed(true);
+    MemorySentinel::setArmed(true);
     void* p1 = allocWithNewNoExcept();
     const bool objectDetected = sentinel.getAndClearTransgressionsOccured();
     void* p2 = allocWithNewArrayNoExcept();
     const bool arrayDetected = sentinel.getAndClearTransgressionsOccured();
-    sentinel.setArmed(false);
+    MemorySentinel::setArmed(false);
 
     REQUIRE(p1 == nullptr);
     REQUIRE(objectDetected);
@@ -629,11 +639,11 @@ TEST_CASE("MemorySentinel Tests: allocation quota")
 
     SECTION("allocations within the quota are permitted and consume it") {
         MemorySentinel::setAllocationQuota(quota);
-        sentinel.setArmed(true);
+        MemorySentinel::setArmed(true);
         float* heapArray = allocWithNewArray();
         const int remaining = MemorySentinel::getRemainingAllocationQuota();
         const bool detected = sentinel.getAndClearTransgressionsOccured();
-        sentinel.setArmed(false);
+        MemorySentinel::setArmed(false);
 
         REQUIRE(heapArray != nullptr);
         REQUIRE_FALSE(detected);
@@ -642,14 +652,14 @@ TEST_CASE("MemorySentinel Tests: allocation quota")
     }
 
     SECTION("deallocations are a transgression, even with quota left") {
-        sentinel.setArmed(false);
+        MemorySentinel::setArmed(false);
         float* heapArray = allocWithNewArray();
 #ifdef SLB_HAS_SIZED_DEALLOCATION
         float* heapFloat = allocWithNewFloat();
 #endif
 
         MemorySentinel::setAllocationQuota(quota);
-        sentinel.setArmed(true);
+        MemorySentinel::setArmed(true);
         delete[] heapArray;
         const bool detected = sentinel.getAndClearTransgressionsOccured();
 #ifdef SLB_HAS_SIZED_DEALLOCATION
@@ -658,7 +668,7 @@ TEST_CASE("MemorySentinel Tests: allocation quota")
         const bool sizedDetected = sentinel.getAndClearTransgressionsOccured();
 #endif
         const int remaining = MemorySentinel::getRemainingAllocationQuota();
-        sentinel.setArmed(false);
+        MemorySentinel::setArmed(false);
 
         REQUIRE(detected);
 #ifdef SLB_HAS_SIZED_DEALLOCATION
@@ -670,11 +680,11 @@ TEST_CASE("MemorySentinel Tests: allocation quota")
 #if defined(__clang__) || defined(__GNUC__)
     SECTION("calloc consumes the total size, not the size of a single element") {
         MemorySentinel::setAllocationQuota(quota);
-        sentinel.setArmed(true);
+        MemorySentinel::setArmed(true);
         void* m = allocWithCalloc(); // calloc(32, sizeof(float))
         const int remaining = MemorySentinel::getRemainingAllocationQuota();
         const bool detected = sentinel.getAndClearTransgressionsOccured();
-        sentinel.setArmed(false);
+        MemorySentinel::setArmed(false);
 
         REQUIRE(m != nullptr);
         REQUIRE_FALSE(detected);
@@ -697,7 +707,7 @@ TEST_CASE("MemorySentinel Tests: detection continues after a thrown transgressio
     constexpr int numAttempts = 3;
     int numThrows = 0;
 
-    sentinel.setArmed(true);
+    MemorySentinel::setArmed(true);
     for (int i = 0; i < numAttempts; ++i) {
         try {
             allocSink = allocWithNew();
@@ -706,7 +716,7 @@ TEST_CASE("MemorySentinel Tests: detection continues after a thrown transgressio
         }
     }
     const bool detected = sentinel.getAndClearTransgressionsOccured();
-    sentinel.setArmed(false);
+    MemorySentinel::setArmed(false);
 
     // the sentinel must remain active after having thrown -- every attempt is intercepted
     REQUIRE(numThrows == numAttempts);
@@ -723,10 +733,10 @@ TEST_CASE("MemorySentinel Tests: a failing allocation is detected as well")
     sentinel.clearTransgressions();
 
     void* p = nullptr;
-    sentinel.setArmed(true);
+    MemorySentinel::setArmed(true);
     const int result = posix_memalign(&p, 24, 64); // 24 is not a power of two -> EINVAL
     const bool detected = sentinel.getAndClearTransgressionsOccured();
-    sentinel.setArmed(false);
+    MemorySentinel::setArmed(false);
 
     REQUIRE(result == EINVAL);
     REQUIRE(p == nullptr);
@@ -743,7 +753,9 @@ TEST_CASE("MemorySentinel Tests: hijacking is process-wide, detection is per thr
 
     std::atomic<bool> go { false };
     std::atomic<bool> done { false };
+    std::atomic<bool> exitWorker { false };
     bool detectedOnWorker = false;
+    bool armedOnWorker = false;
     void* allocatedOnWorker = nullptr;
 
     // NOTE: the thread is created while disarmed -- starting a thread allocates
@@ -751,16 +763,19 @@ TEST_CASE("MemorySentinel Tests: hijacking is process-wide, detection is per thr
         while (!go.load()) { std::this_thread::yield(); }
         MemorySentinel& workerSentinel = MemorySentinel::getInstance();
         workerSentinel.clearTransgressions();
+        armedOnWorker = MemorySentinel::isArmed();
         allocatedOnWorker = allocWithMalloc();
         detectedOnWorker = workerSentinel.getAndClearTransgressionsOccured();
         done.store(true);
+        while (!exitWorker.load()) { std::this_thread::yield(); }
     });
 
-    sentinel.setArmed(true);
+    MemorySentinel::setArmed(true);
     go.store(true);
     while (!done.load()) { std::this_thread::yield(); }
     const bool detectedOnMain = sentinel.getAndClearTransgressionsOccured();
-    sentinel.setArmed(false);
+    MemorySentinel::setArmed(false);
+    exitWorker.store(true);
     worker.join();
     std::free(allocatedOnWorker);
 
@@ -768,8 +783,91 @@ TEST_CASE("MemorySentinel Tests: hijacking is process-wide, detection is per thr
     // arming is process-wide, so the worker's allocation is intercepted ...
     REQUIRE(detectedOnWorker);
 #endif
+    REQUIRE(armedOnWorker);
     // ... but the transgression is registered in the sentinel of the allocating thread
     REQUIRE_FALSE(detectedOnMain);
+}
+
+TEST_CASE("MemorySentinel Tests: concurrent allocations are detected on both threads")
+{
+    MemorySentinel::setAllocationQuota(0);
+    MemorySentinel::setTransgressionBehaviour(MemorySentinel::TransgressionBehaviour::SILENT);
+    MemorySentinel::setArmed(false);
+
+    std::atomic<int> ready { 0 };
+    std::atomic<int> done { 0 };
+    std::atomic<bool> go { false };
+    std::atomic<bool> exitWorkers { false };
+    int missed[2] { 0, 0 };
+    auto work = [&](int index) {
+        auto& localSentinel = MemorySentinel::getInstance();
+        ready.fetch_add(1);
+        while (!go.load()) { std::this_thread::yield(); }
+        for (int i = 0; i < 1000; ++i) {
+            localSentinel.clearTransgressions();
+            void* memory = allocForConcurrentTest();
+            if (!localSentinel.getAndClearTransgressionsOccured()) {
+                ++missed[index];
+            }
+            ::operator delete(memory);
+        }
+        done.fetch_add(1);
+        while (!exitWorkers.load()) { std::this_thread::yield(); }
+    };
+
+    std::thread first(work, 0);
+    std::thread second(work, 1);
+    while (ready.load() != 2) { std::this_thread::yield(); }
+    MemorySentinel::setArmed(true);
+    go.store(true);
+    while (done.load() != 2) { std::this_thread::yield(); }
+    MemorySentinel::setArmed(false);
+    exitWorkers.store(true);
+    first.join();
+    second.join();
+
+    REQUIRE(missed[0] == 0);
+    REQUIRE(missed[1] == 0);
+}
+
+TEST_CASE("MemorySentinel Tests: concurrent allocations share the quota")
+{
+    MemorySentinel::setArmed(false);
+    MemorySentinel::setAllocationQuota(sizeof(float));
+    MemorySentinel::setTransgressionBehaviour(MemorySentinel::TransgressionBehaviour::SILENT);
+
+    std::atomic<int> ready { 0 };
+    std::atomic<int> done { 0 };
+    std::atomic<bool> go { false };
+    std::atomic<bool> exitWorkers { false };
+    bool detected[2] { false, false };
+    auto work = [&](int index) {
+        auto& localSentinel = MemorySentinel::getInstance();
+        ready.fetch_add(1);
+        while (!go.load()) { std::this_thread::yield(); }
+        localSentinel.clearTransgressions();
+        void* memory = allocForConcurrentTest();
+        detected[index] = localSentinel.getAndClearTransgressionsOccured();
+        ::operator delete(memory);
+        done.fetch_add(1);
+        while (!exitWorkers.load()) { std::this_thread::yield(); }
+    };
+
+    std::thread first(work, 0);
+    std::thread second(work, 1);
+    while (ready.load() != 2) { std::this_thread::yield(); }
+    MemorySentinel::setArmed(true);
+    go.store(true);
+    while (done.load() != 2) { std::this_thread::yield(); }
+    MemorySentinel::setArmed(false);
+    const int remaining = MemorySentinel::getRemainingAllocationQuota();
+    exitWorkers.store(true);
+    first.join();
+    second.join();
+    MemorySentinel::setAllocationQuota(0);
+
+    REQUIRE(detected[0] != detected[1]);
+    REQUIRE(remaining == 0);
 }
 
 #ifndef SLB_EXCEPTIONS_DISABLED
@@ -790,7 +888,7 @@ TEST_CASE("MemorySentinel Tests: allocating while unwinding is registered, but d
     sentinel.clearTransgressions();
 
     bool hasThrown = false;
-    sentinel.setArmed(true);
+    MemorySentinel::setArmed(true);
     try {
         AllocatesWhenDestroyed dtorAllocates; // its allocation happens during unwinding
         allocSink = allocWithNew();           // this one throws
@@ -798,7 +896,7 @@ TEST_CASE("MemorySentinel Tests: allocating while unwinding is registered, but d
         hasThrown = true;
     }
     const bool detected = sentinel.getAndClearTransgressionsOccured();
-    sentinel.setArmed(false);
+    MemorySentinel::setArmed(false);
 
     // a second exception during unwinding would call std::terminate -- reaching this point proves it did not
     REQUIRE(hasThrown);
@@ -822,10 +920,10 @@ TEST_CASE("MemorySentinel Tests: zero-size allocation")
     REQUIRE(zeroBytesArray != nullptr);
     operator delete[](zeroBytesArray);
 
-    sentinel.setArmed(true);
+    MemorySentinel::setArmed(true);
     void* zeroBytesArmed = operator new(0, std::nothrow);
     const bool detected = sentinel.getAndClearTransgressionsOccured();
-    sentinel.setArmed(false);
+    MemorySentinel::setArmed(false);
 
     REQUIRE(zeroBytesArmed == nullptr);
     REQUIRE(detected);
@@ -837,7 +935,7 @@ TEST_CASE("MemorySentinel Tests: allocations are untouched while not armed")
     MemorySentinel::setAllocationQuota(0);
     MemorySentinel::setTransgressionBehaviour(MemorySentinel::TransgressionBehaviour::SILENT);
     sentinel.clearTransgressions();
-    sentinel.setArmed(false);
+    MemorySentinel::setArmed(false);
 
     // the nothrow variants behave like the regular ones while not armed
     void* nothrowObject = operator new(32, std::nothrow);

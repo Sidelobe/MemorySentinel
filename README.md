@@ -33,12 +33,12 @@ Deallocations are treated as transgressions by default. Call `setAllowDeallocati
 ```cpp
 MemorySentinel& sentinel = MemorySentinel::getInstance();
 sentinel.setTransgressionBehaviour(MemorySentinel::TransgressionBehaviour::THROW_EXCEPTION);
-sentinel.setArmed(true);
+MemorySentinel::setArmed(true);
 
 float* heapObject = new float[32]; // will throw an exception
 
 // After use, disarm Sentinel
-sentinel.setArmed(false);
+MemorySentinel::setArmed(false);
 sentinel.clearTransgressions();
 ```
 
