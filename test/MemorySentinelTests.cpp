@@ -12,6 +12,8 @@
 
 #include <atomic>
 #include <cerrno>
+#include <cstddef>
+#include <new>
 #include <thread>
 #include <vector>
 
@@ -62,6 +64,14 @@ static decltype(auto) allocWithCalloc()     { return std::calloc(32, sizeof(floa
 static decltype(auto) allocWithRealloc()    { return std::realloc(nullptr, 32*sizeof(float)); }
 static decltype(auto) allocWithNewNoExcept()      noexcept { return operator new(sizeof(std::vector<float>(32)), std::nothrow); }
 static decltype(auto) allocWithNewArrayNoExcept() noexcept { return operator new[](sizeof(float[32]), std::nothrow); }
+
+static void* allocForConcurrentTest()
+{
+    using Allocate = void* (*)(std::size_t);
+    // Explicit indirect calls cannot be 'optimized away' like a new-expression.
+    static Allocate volatile allocate = static_cast<Allocate>(&::operator new);
+    return allocate(sizeof(float));
+}
 
 #if defined(__clang__) || defined(__GNUC__)
 static decltype(auto) allocWithPosixMemalign()
@@ -743,7 +753,9 @@ TEST_CASE("MemorySentinel Tests: hijacking is process-wide, detection is per thr
 
     std::atomic<bool> go { false };
     std::atomic<bool> done { false };
+    std::atomic<bool> exitWorker { false };
     bool detectedOnWorker = false;
+    bool armedOnWorker = false;
     void* allocatedOnWorker = nullptr;
 
     // NOTE: the thread is created while disarmed -- starting a thread allocates
@@ -751,9 +763,11 @@ TEST_CASE("MemorySentinel Tests: hijacking is process-wide, detection is per thr
         while (!go.load()) { std::this_thread::yield(); }
         MemorySentinel& workerSentinel = MemorySentinel::getInstance();
         workerSentinel.clearTransgressions();
+        armedOnWorker = workerSentinel.isArmed();
         allocatedOnWorker = allocWithMalloc();
         detectedOnWorker = workerSentinel.getAndClearTransgressionsOccured();
         done.store(true);
+        while (!exitWorker.load()) { std::this_thread::yield(); }
     });
 
     sentinel.setArmed(true);
@@ -761,6 +775,7 @@ TEST_CASE("MemorySentinel Tests: hijacking is process-wide, detection is per thr
     while (!done.load()) { std::this_thread::yield(); }
     const bool detectedOnMain = sentinel.getAndClearTransgressionsOccured();
     sentinel.setArmed(false);
+    exitWorker.store(true);
     worker.join();
     std::free(allocatedOnWorker);
 
@@ -768,8 +783,93 @@ TEST_CASE("MemorySentinel Tests: hijacking is process-wide, detection is per thr
     // arming is process-wide, so the worker's allocation is intercepted ...
     REQUIRE(detectedOnWorker);
 #endif
+    REQUIRE(armedOnWorker);
     // ... but the transgression is registered in the sentinel of the allocating thread
     REQUIRE_FALSE(detectedOnMain);
+}
+
+TEST_CASE("MemorySentinel Tests: concurrent allocations are detected on both threads")
+{
+    auto& sentinel = MemorySentinel::getInstance();
+    MemorySentinel::setAllocationQuota(0);
+    MemorySentinel::setTransgressionBehaviour(MemorySentinel::TransgressionBehaviour::SILENT);
+    sentinel.setArmed(false);
+
+    std::atomic<int> ready { 0 };
+    std::atomic<int> done { 0 };
+    std::atomic<bool> go { false };
+    std::atomic<bool> exitWorkers { false };
+    int missed[2] { 0, 0 };
+    auto work = [&](int index) {
+        auto& localSentinel = MemorySentinel::getInstance();
+        ready.fetch_add(1);
+        while (!go.load()) { std::this_thread::yield(); }
+        for (int i = 0; i < 1000; ++i) {
+            localSentinel.clearTransgressions();
+            void* memory = allocForConcurrentTest();
+            if (!localSentinel.getAndClearTransgressionsOccured()) {
+                ++missed[index];
+            }
+            ::operator delete(memory);
+        }
+        done.fetch_add(1);
+        while (!exitWorkers.load()) { std::this_thread::yield(); }
+    };
+
+    std::thread first(work, 0);
+    std::thread second(work, 1);
+    while (ready.load() != 2) { std::this_thread::yield(); }
+    sentinel.setArmed(true);
+    go.store(true);
+    while (done.load() != 2) { std::this_thread::yield(); }
+    sentinel.setArmed(false);
+    exitWorkers.store(true);
+    first.join();
+    second.join();
+
+    REQUIRE(missed[0] == 0);
+    REQUIRE(missed[1] == 0);
+}
+
+TEST_CASE("MemorySentinel Tests: concurrent allocations share the quota")
+{
+    auto& sentinel = MemorySentinel::getInstance();
+    sentinel.setArmed(false);
+    MemorySentinel::setAllocationQuota(sizeof(float));
+    MemorySentinel::setTransgressionBehaviour(MemorySentinel::TransgressionBehaviour::SILENT);
+
+    std::atomic<int> ready { 0 };
+    std::atomic<int> done { 0 };
+    std::atomic<bool> go { false };
+    std::atomic<bool> exitWorkers { false };
+    bool detected[2] { false, false };
+    auto work = [&](int index) {
+        auto& localSentinel = MemorySentinel::getInstance();
+        ready.fetch_add(1);
+        while (!go.load()) { std::this_thread::yield(); }
+        localSentinel.clearTransgressions();
+        void* memory = allocForConcurrentTest();
+        detected[index] = localSentinel.getAndClearTransgressionsOccured();
+        ::operator delete(memory);
+        done.fetch_add(1);
+        while (!exitWorkers.load()) { std::this_thread::yield(); }
+    };
+
+    std::thread first(work, 0);
+    std::thread second(work, 1);
+    while (ready.load() != 2) { std::this_thread::yield(); }
+    sentinel.setArmed(true);
+    go.store(true);
+    while (done.load() != 2) { std::this_thread::yield(); }
+    sentinel.setArmed(false);
+    const int remaining = MemorySentinel::getRemainingAllocationQuota();
+    exitWorkers.store(true);
+    first.join();
+    second.join();
+    MemorySentinel::setAllocationQuota(0);
+
+    REQUIRE(detected[0] != detected[1]);
+    REQUIRE(remaining == 0);
 }
 
 #ifndef SLB_EXCEPTIONS_DISABLED
